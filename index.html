@@ -1,0 +1,479 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>手势控制可变字体 (Mobile)</title>
+    
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+
+    <style>
+        :root {
+            --bg-color: #1a1a1a;
+            --text-color: #ffffff;
+            --accent-color: #007bff;
+            --panel-bg: rgba(30, 30, 30, 0.85);
+            --panel-backdrop: blur(15px);
+        }
+
+        body {
+            margin: 0;
+            padding: 0;
+            width: 100vw;
+            height: 100vh;
+            /* 防止移动端下拉刷新效果 */
+            overscroll-behavior: none;
+            overflow: hidden;
+            background-color: var(--bg-color);
+            color: var(--text-color);
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            transition: background-color 0.3s;
+            /* 禁用移动端点击高亮 */
+            -webkit-tap-highlight-color: transparent;
+        }
+
+        /* 主展示区域 */
+        #display-area {
+            width: 90%;
+            height: 80%;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            text-align: center;
+            z-index: 1;
+            /* 防止键盘弹出时布局乱跳 */
+            position: absolute;
+            top: 0;
+        }
+
+        #variable-text {
+            font-family: 'Roboto Flex', sans-serif;
+            /* 移动端使用 vw 单位自适应 */
+            font-size: 18vw; 
+            line-height: 1.1;
+            outline: none;
+            white-space: pre-wrap;
+            word-break: break-word;
+            text-shadow: 0 4px 10px rgba(0,0,0,0.3);
+        }
+
+        /* 摄像头预览 (画中画) - 移动端优化 */
+        .camera-container {
+            position: fixed;
+            top: 15px;
+            right: 15px;
+            /* 缩小尺寸以适应手机 */
+            width: 100px; 
+            height: 133px; /* 4:3 比例 */
+            background: #000;
+            border-radius: 12px;
+            overflow: hidden;
+            box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
+            z-index: 100;
+            border: 2px solid rgba(255,255,255,0.2);
+            pointer-events: none; /* 让点击穿透，不挡操作 */
+        }
+
+        .camera-container video,
+        .camera-container canvas {
+            position: absolute;
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            transform: scaleX(-1);
+        }
+
+        /* 设置按钮 (FAB) */
+        .settings-fab {
+            position: fixed;
+            bottom: 30px;
+            left: 20px;
+            width: 50px;
+            height: 50px;
+            background: var(--accent-color);
+            border-radius: 50%;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            box-shadow: 0 4px 12px rgba(0,0,0,0.3);
+            z-index: 101;
+            cursor: pointer;
+            border: none;
+            color: white;
+            font-size: 24px;
+        }
+
+        /* UI 控制面板 - 底部抽屉样式 */
+        .controls {
+            position: fixed;
+            left: 0;
+            bottom: 0;
+            width: 100%;
+            background: var(--panel-bg);
+            backdrop-filter: var(--panel-backdrop);
+            -webkit-backdrop-filter: var(--panel-backdrop);
+            padding: 20px 20px 40px 20px; /* 底部留白适配 iPhone Home Bar */
+            border-radius: 20px 20px 0 0;
+            box-shadow: 0 -4px 30px rgba(0, 0, 0, 0.3);
+            border-top: 1px solid rgba(255, 255, 255, 0.1);
+            z-index: 102;
+            display: flex;
+            flex-direction: column;
+            gap: 15px;
+            box-sizing: border-box;
+            
+            /* 动画相关 */
+            transform: translateY(110%);
+            transition: transform 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+            max-height: 80vh;
+            overflow-y: auto;
+        }
+
+        .controls.active {
+            transform: translateY(0);
+        }
+
+        /* 关闭面板的遮罩 */
+        .overlay {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: rgba(0,0,0,0.5);
+            z-index: 101;
+            opacity: 0;
+            pointer-events: none;
+            transition: opacity 0.3s;
+        }
+
+        .overlay.active {
+            opacity: 1;
+            pointer-events: auto;
+        }
+
+        .controls-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 5px;
+        }
+
+        .controls h3 {
+            margin: 0;
+            font-size: 1.1rem;
+        }
+
+        .close-btn {
+            background: none;
+            border: none;
+            color: #aaa;
+            font-size: 24px;
+            padding: 0 10px;
+        }
+
+        .control-group {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+
+        label {
+            font-size: 0.85rem;
+            color: #ccc;
+        }
+
+        /* 增大滑块便于触摸 */
+        input[type="range"] {
+            width: 100%;
+            height: 20px;
+            accent-color: var(--accent-color);
+        }
+
+        .file-upload-label {
+            padding: 12px;
+            background: rgba(255,255,255,0.1);
+            border: 1px solid rgba(255,255,255,0.2);
+            color: white;
+            text-align: center;
+            border-radius: 8px;
+            font-size: 0.9rem;
+        }
+
+        .status-pill {
+            background: rgba(0,0,0,0.3);
+            padding: 10px;
+            border-radius: 8px;
+            font-size: 0.8rem;
+            line-height: 1.5;
+            color: #ccc;
+        }
+
+        .status-pill b { color: #fff; }
+
+        /* 全屏按钮调整位置 */
+        .fullscreen-btn {
+            position: fixed;
+            top: 15px;
+            left: 15px;
+            padding: 8px 12px;
+            background: rgba(0,0,0,0.4);
+            border: 1px solid rgba(255,255,255,0.2);
+            color: white;
+            border-radius: 20px;
+            font-size: 0.8rem;
+            z-index: 50;
+            backdrop-filter: blur(5px);
+        }
+    </style>
+    
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Roboto+Flex:opsz,wdth,wght@8..144,25..151,100..1000&display=swap" rel="stylesheet">
+</head>
+<body>
+    <div class="camera-container">
+        <video id="input_video" playsinline webkit-playsinline muted autoplay></video>
+        <canvas id="output_canvas"></canvas>
+    </div>
+
+    <button class="fullscreen-btn" id="fs-btn">全屏</button>
+
+    <button class="settings-fab" id="settings-toggle">⚙️</button>
+
+    <div class="overlay" id="overlay"></div>
+
+    <div class="controls" id="controls-panel">
+        <div class="controls-header">
+            <h3>设置</h3>
+            <button class="close-btn" id="close-panel">×</button>
+        </div>
+        
+        <div class="status-pill">
+            <div>🖐️ <b>手势控制:</b></div>
+            <div>🤏 捏合: 调整粗细 (Weight)</div>
+            <div>↔️ 手在屏幕左右移: 调整宽度 (Width)</div>
+        </div>
+
+        <div class="control-group">
+            <label>自定义字体文件</label>
+            <div class="file-upload">
+                <label for="font-upload" class="file-upload-label">选择字体 (.ttf/.otf)</label>
+                <input type="file" id="font-upload" accept=".ttf,.otf,.woff2" style="display:none">
+            </div>
+            <div id="font-name" class="status" style="font-size:0.7rem; color:#888;">当前: Roboto Flex</div>
+        </div>
+
+        <div class="control-group">
+            <label>字体大小 (Size)</label>
+            <input type="range" id="size-slider" min="20" max="150" value="70">
+        </div>
+
+        <div class="control-group" style="flex-direction: row; gap: 15px;">
+            <div style="flex:1;">
+                <label>文字颜色</label>
+                <input type="color" id="text-color" value="#ffffff" style="width:100%; height:35px; border:none; background:none;">
+            </div>
+            <div style="flex:1;">
+                <label>背景颜色</label>
+                <input type="color" id="bg-color" value="#1a1a1a" style="width:100%; height:35px; border:none; background:none;">
+            </div>
+        </div>
+    </div>
+
+    <div id="display-area">
+        <div id="variable-text" contenteditable="true" spellcheck="false" inputmode="text">
+            Gesture<br>Type
+        </div>
+    </div>
+
+    <script>
+        const videoElement = document.getElementById('input_video');
+        const canvasElement = document.getElementById('output_canvas');
+        const canvasCtx = canvasElement.getContext('2d');
+        const variableText = document.getElementById('variable-text');
+        const sizeSlider = document.getElementById('size-slider');
+        const textColorInput = document.getElementById('text-color');
+        const bgColorInput = document.getElementById('bg-color');
+        const fontUpload = document.getElementById('font-upload');
+        const fontNameDisplay = document.getElementById('font-name');
+        const fsBtn = document.getElementById('fs-btn');
+        
+        // 移动端面板控制
+        const settingsBtn = document.getElementById('settings-toggle');
+        const controlsPanel = document.getElementById('controls-panel');
+        const closePanelBtn = document.getElementById('close-panel');
+        const overlay = document.getElementById('overlay');
+
+        function togglePanel(show) {
+            if (show) {
+                controlsPanel.classList.add('active');
+                overlay.classList.add('active');
+            } else {
+                controlsPanel.classList.remove('active');
+                overlay.classList.remove('active');
+            }
+        }
+
+        settingsBtn.addEventListener('click', () => togglePanel(true));
+        closePanelBtn.addEventListener('click', () => togglePanel(false));
+        overlay.addEventListener('click', () => togglePanel(false));
+
+        // 状态变量
+        let currentWeight = 400;
+        let currentWidth = 100;
+        let targetWeight = 400;
+        let targetWidth = 100;
+
+        // UI 事件
+        sizeSlider.addEventListener('input', (e) => {
+            // 移动端使用 vw 单位，slider 改变的是基准比例
+            variableText.style.fontSize = `${e.target.value / 4}vw`;
+        });
+
+        textColorInput.addEventListener('input', (e) => {
+            variableText.style.color = e.target.value;
+        });
+
+        bgColorInput.addEventListener('input', (e) => {
+            document.body.style.backgroundColor = e.target.value;
+        });
+
+        fsBtn.addEventListener('click', () => {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(e => console.log(e));
+                fsBtn.innerText = "退出";
+            } else {
+                if (document.exitFullscreen) {
+                    document.exitFullscreen();
+                    fsBtn.innerText = "全屏";
+                }
+            }
+        });
+
+        // 字体上传
+        fontUpload.addEventListener('change', async (e) => {
+            const file = e.target.files[0];
+            if (!file) return;
+
+            const reader = new FileReader();
+            reader.onload = async (event) => {
+                const fontData = event.target.result;
+                const fontName = 'UploadedVariableFont';
+                try {
+                    const fontFace = new FontFace(fontName, fontData);
+                    await fontFace.load();
+                    document.fonts.add(fontFace);
+                    variableText.style.fontFamily = fontName;
+                    fontNameDisplay.innerText = `当前: ${file.name}`;
+                } catch (err) {
+                    alert('字体加载失败');
+                }
+            };
+            reader.readAsArrayBuffer(file);
+        });
+
+        // 动画插值
+        function lerp(start, end, amt) {
+            return (1 - amt) * start + amt * end;
+        }
+
+        function map(value, inMin, inMax, outMin, outMax) {
+            return (value - inMin) * (outMax - outMin) / (inMax - inMin) + outMin;
+        }
+
+        function clamp(val, min, max) {
+            return Math.min(Math.max(val, min), max);
+        }
+
+        function animateFont() {
+            currentWeight = lerp(currentWeight, targetWeight, 0.15);
+            currentWidth = lerp(currentWidth, targetWidth, 0.15);
+            variableText.style.fontVariationSettings = `'wght' ${currentWeight}, 'wdth' ${currentWidth}`;
+            requestAnimationFrame(animateFont);
+        }
+        animateFont();
+
+        // MediaPipe 逻辑
+        function onResults(results) {
+            canvasCtx.save();
+            canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
+            canvasCtx.drawImage(results.image, 0, 0, canvasElement.width, canvasElement.height);
+
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                const landmarks = results.multiHandLandmarks[0];
+
+                // 绘制（简化样式，不遮挡画面）
+                drawConnectors(canvasCtx, landmarks, HAND_CONNECTIONS, {color: 'rgba(0,255,0,0.5)', lineWidth: 1});
+                
+                // 1. 捏合控制 Weight
+                const thumbTip = landmarks[4];
+                const indexTip = landmarks[8];
+                const distance = Math.hypot(thumbTip.x - indexTip.x, thumbTip.y - indexTip.y);
+                
+                // 移动端摄像头距离可能更近，调整映射参数
+                const weightVal = map(distance, 0.02, 0.2, 100, 1000);
+                targetWeight = clamp(weightVal, 100, 1000);
+
+                // 2. 水平位置控制 Width
+                // 注意：在移动端竖屏时，X轴移动距离较短，灵敏度需要适中
+                const handX = landmarks[9].x;
+                const widthVal = map(handX, 0.15, 0.85, 50, 150);
+                targetWidth = clamp(widthVal, 50, 150);
+
+                // 反馈线
+                canvasCtx.beginPath();
+                canvasCtx.moveTo(thumbTip.x * canvasElement.width, thumbTip.y * canvasElement.height);
+                canvasCtx.lineTo(indexTip.x * canvasElement.width, indexTip.y * canvasElement.height);
+                canvasCtx.strokeStyle = "rgba(255, 255, 0, 0.8)";
+                canvasCtx.lineWidth = 2;
+                canvasCtx.stroke();
+            }
+            canvasCtx.restore();
+        }
+
+        const hands = new Hands({locateFile: (file) => {
+            return `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`;
+        }});
+
+        hands.setOptions({
+            maxNumHands: 1,
+            modelComplexity: 1, // 移动端设为1平衡性能与精度，如果卡顿可设为0
+            minDetectionConfidence: 0.5,
+            minTrackingConfidence: 0.5
+        });
+
+        hands.onResults(onResults);
+
+        // 初始化摄像头
+        const camera = new Camera(videoElement, {
+            onFrame: async () => {
+                await hands.send({image: videoElement});
+            },
+            width: 360, // 降低分辨率以提高移动端性能
+            height: 480
+        });
+
+        camera.start().catch(err => {
+            console.error(err);
+            alert("无法启动摄像头，请确保在HTTPS环境下运行并授予权限。");
+        });
+
+        videoElement.addEventListener('loadeddata', () => {
+            canvasElement.width = videoElement.videoWidth;
+            canvasElement.height = videoElement.videoHeight;
+        });
+
+        // 移动端软键盘处理：点击文字时可能会被键盘顶起，这里简单处理
+        variableText.addEventListener('focus', () => {
+            // 可选：暂停手势检测以防止编辑时字体跳动
+        });
+    </script>
+</body>
+</html>
